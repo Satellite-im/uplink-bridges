@@ -35,6 +35,16 @@ type client interface {
 	Guild(id string) *discordgo.Guild
 	// ReadState is how far each channel had been read when READY came.
 	ReadState() *discordgo.ReadStateList
+	// Guilds are the servers the person is in, in the order Discord's own list has them (the person's own order
+	// where READY said it, else READY's). GuildSettings are their notification settings as READY said them (muted
+	// servers and channels). Permissions is what the person may do in a server's channel; false where it can't be
+	// worked out (the channel, the server or the person's roles there not known).
+	Guilds() []*discordgo.Guild
+	GuildSettings() []*discordgo.UserGuildSettings
+	Permissions(channel string) (int64, bool)
+	// Subscribe asks Discord for a server's live events as its website does when the server is shown (typing,
+	// activities, threads): without it a large server may send nothing.
+	Subscribe(guild string) error
 
 	Messages(ctx context.Context, c chatRef, limit int, before, around string) ([]*discordgo.Message, error)
 	Send(ctx context.Context, c chatRef, m *discordgo.MessageSend) (*discordgo.Message, error)
@@ -42,6 +52,7 @@ type client interface {
 	Upload(ctx context.Context, c chatRef, name, mime string, size int64, r io.Reader) (string, error)
 	React(ctx context.Context, c chatRef, message, emoji string, remove bool) error
 	Delete(ctx context.Context, c chatRef, message string) error
+	Edit(ctx context.Context, c chatRef, message, text string) (*discordgo.Message, error)
 	Ack(ctx context.Context, c chatRef, message string) error
 	User(ctx context.Context, id string) (*discordgo.User, error)
 	// Get fetches a file from Discord's servers into [w], no more than [limit] bytes.
@@ -169,6 +180,40 @@ func (c *discordClient) ReadState() *discordgo.ReadStateList {
 	return c.s.State.ReadState
 }
 
+// Guilds is a copy of the list, in the person's own order where Discord said it (user_settings.guild_positions;
+// servers it leaves out follow in READY's order).
+func (c *discordClient) Guilds() []*discordgo.Guild {
+	c.s.State.RLock()
+	defer c.s.State.RUnlock()
+	var order []string
+	if c.s.State.Ready.Settings != nil {
+		order = c.s.State.Ready.Settings.GuildPositions
+	}
+	return inOrder(c.s.State.Guilds, order)
+}
+
+func (c *discordClient) GuildSettings() []*discordgo.UserGuildSettings {
+	c.s.State.RLock()
+	defer c.s.State.RUnlock()
+	if c.s.State.Ready.UserGuildSettings == nil {
+		return nil
+	}
+	return append([]*discordgo.UserGuildSettings(nil), c.s.State.Ready.UserGuildSettings.Entries...)
+}
+
+func (c *discordClient) Permissions(channel string) (int64, bool) {
+	me := c.Me()
+	if me == nil {
+		return 0, false
+	}
+	p, err := c.s.State.UserChannelPermissions(me.ID, channel)
+	return p, err == nil
+}
+
+func (c *discordClient) Subscribe(guild string) error {
+	return c.s.SubscribeGuild(discordgo.GuildSubscribeData{GuildID: guild, Typing: true, Activities: true, Threads: true})
+}
+
 func (c *discordClient) Heartbeat() *discordgo.HeartbeatSession {
 	hb := c.s.HeartbeatSession
 	return &hb
@@ -238,6 +283,10 @@ func (c *discordClient) React(ctx context.Context, ch chatRef, message, emoji st
 
 func (c *discordClient) Delete(ctx context.Context, ch chatRef, message string) error {
 	return c.s.ChannelMessageDelete(ch.Channel, message, opts(ctx, ch)...)
+}
+
+func (c *discordClient) Edit(ctx context.Context, ch chatRef, message, text string) (*discordgo.Message, error) {
+	return c.s.ChannelMessageEdit(ch.Channel, message, text, opts(ctx, ch)...)
 }
 
 // Ack marks a channel read up to [message].

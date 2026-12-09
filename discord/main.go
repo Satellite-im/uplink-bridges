@@ -17,9 +17,13 @@
 //	{"id":10,"op":"delete","to":"…","target":"…"}              → null (your own message, deleted for everyone)
 //	{"id":11,"op":"download","pointer":{…},"path":"…"}         → null once written
 //	{"id":12,"op":"who","who":"…"}                             → {"id","name","handle","avatar"}
+//	{"id":13,"op":"workspaces"}                                → [<server>…], the servers, as workspaces (servers.go)
+//	{"id":14,"op":"channels","team":"<server id>"}             → [<channel>…], its text channels, in Discord's order
+//	{"id":15,"op":"edit","to":"…","target":"…","text":"…"}     → null (your own message's words changed)
 //
 // Answers: {"id":1,"ok":true,"result":…} or {"id":1,"ok":false,"error":"…"}. Events, unasked, each with "ev": ready,
-// linked, unlinked, connected, disconnected, chat, message, edited, deleted, reaction, receipt, name.
+// linked, unlinked, connected, disconnected, chat, message, edited, deleted, reaction, receipt, name, workspaces (the
+// servers changed: ask `workspaces` again).
 package main
 
 import (
@@ -41,6 +45,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -87,6 +92,9 @@ type request struct {
 	Remove   bool            `json:"remove"`
 	Pointer  json.RawMessage `json:"pointer"`
 	Who      string          `json:"who"`
+	// A server, for the ops that name one (servers.go).
+	Team string `json:"team"`
+	All  bool   `json:"all"`
 }
 
 // account is one signed-in session: the library's client and who it is.
@@ -102,6 +110,13 @@ type account struct {
 	reads    map[string]readMark
 	// Closed when the session is let go: a connection being retried stops.
 	stop chan struct{}
+
+	// What is muted in Discord, and the servers subscribed to on this connection (servers.go). subGen counts the
+	// connections: a round of subscribing stops once another has begun.
+	mutes      mutes
+	subLock    sync.Mutex
+	subscribed map[string]bool
+	subGen     atomic.Int64
 }
 
 var (
@@ -253,7 +268,7 @@ func current() *account {
 
 // newAccount makes the library's client for a session. Nothing is asked of Discord yet.
 func newAccount(s session) (*account, error) {
-	a := &account{token: s.Token, me: s.Me, name: s.Name, handle: s.Handle, reads: map[string]readMark{}, stop: make(chan struct{})}
+	a := &account{token: s.Token, me: s.Me, name: s.Name, handle: s.Handle, reads: map[string]readMark{}, stop: make(chan struct{}), subscribed: map[string]bool{}}
 	cli, err := newClient(s.Token, s.Heartbeat, a.onEvent)
 	if err != nil {
 		return nil, err
@@ -361,11 +376,13 @@ func (a *account) identity() map[string]any {
 // status answers `status`: whether a session is held, whether its connection is up, and whose it is.
 func status() map[string]any {
 	mu.Lock()
-	defer mu.Unlock()
-	if acct == nil {
+	a, up := acct, connected
+	mu.Unlock()
+	if a == nil {
 		return map[string]any{"linked": false, "connected": false, "me": "", "name": "", "handle": ""}
 	}
-	return map[string]any{"linked": true, "connected": connected, "me": acct.me, "name": acct.name, "handle": acct.handle}
+	// The servers, as Slack's helper gives its workspaces here (servers.go).
+	return map[string]any{"linked": true, "connected": up, "me": a.me, "name": a.name, "handle": a.handle, "workspaces": a.workspaces()}
 }
 
 // signIn takes the browser's token and connects with it: Discord's READY says whose it is, which is also the check
@@ -408,7 +425,10 @@ func signIn(cookies map[string]string) (any, error) {
 	event("connected", nil)
 	// READY reached the event handler before the session was kept, and was let pass: what it said, now.
 	a.takeReads(a.cli.ReadState())
+	a.takeSettings()
 	spawn(func() { a.sayChats(bg(), chatsSaid) })
+	gen := a.subGen.Add(1)
+	spawn(func() { a.subscribeAll(gen) })
 	return a.identity(), nil
 }
 
@@ -445,6 +465,10 @@ func do(r request) (any, error) {
 	case "sign_in":
 		return signIn(r.Cookies)
 	case "unlink":
+		if r.Team != "" {
+			// One token is every server: a server is left in Discord itself, not signed out of here.
+			return nil, errors.New("Discord's servers share one sign-in. Leave a server in Discord, or sign out of Discord here.")
+		}
 		unlink()
 		return nil, nil
 	}
@@ -503,6 +527,12 @@ func (a *account) do(ctx context.Context, r request) (any, error) {
 		return nil, a.download(ctx, r.Pointer, r.Path)
 	case "who":
 		return a.who(ctx, r.Who)
+	case "workspaces":
+		return a.workspaces(), nil
+	case "channels":
+		return a.channels(r.Team)
+	case "edit":
+		return a.edit(ctx, r)
 	}
 	return nil, fmt.Errorf("the Discord helper does not know %q", r.Op)
 }
@@ -686,8 +716,8 @@ func (a *account) avatar(ctx context.Context, pic icon) string {
 	if pic.URL == "" {
 		return ""
 	}
-	p := filepath.Join(avatarDir(), avatarName(pic.Key))
-	if _, err := os.Stat(p); err == nil {
+	p, ok := cachedAvatar(pic)
+	if ok {
 		return p
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -701,6 +731,13 @@ func (a *account) avatar(ctx context.Context, pic icon) string {
 		return ""
 	}
 	return p
+}
+
+// cachedAvatar is a picture's file, and whether it has been fetched already.
+func cachedAvatar(pic icon) (string, bool) {
+	p := filepath.Join(avatarDir(), avatarName(pic.Key))
+	_, err := os.Stat(p)
+	return p, err == nil
 }
 
 // sayName tells the app of someone met in a message, once for each thing known of them.
@@ -773,9 +810,9 @@ func (a *account) sayChats(ctx context.Context, n int) []chatOut {
 		}()
 	}
 	wg.Wait()
-	for _, c := range list {
+	for i, c := range list {
 		seen.toldChat(c.ID)
-		event("chat", fields(c))
+		event("chat", a.serverChat(c, chans[i]))
 	}
 	return list
 }
@@ -784,10 +821,10 @@ func (a *account) sayChats(ctx context.Context, n int) []chatOut {
 func (a *account) sayChat(ch *discordgo.Channel) {
 	c := a.chatOfChannel(bg(), ch, false)
 	seen.toldChat(c.ID)
-	event("chat", fields(c))
+	event("chat", a.serverChat(c, ch))
 	spawn(func() {
 		if full := a.chatOfChannel(bg(), ch, true); full.Avatar != nil {
-			event("chat", fields(full))
+			event("chat", a.serverChat(full, ch))
 		}
 	})
 }
@@ -835,6 +872,7 @@ func (a *account) history(ctx context.Context, chat, before string) (any, error)
 	}
 	// From now on the app knows this chat: a server channel's new messages are passed on too.
 	if c.Guild != "" && !seen.knowsChat(c.id()) {
+		a.subscribe(c.Guild)
 		a.sayChat(a.channelOf(c))
 	}
 	group := a.isGroup(c)
@@ -1077,9 +1115,22 @@ func (a *account) onEvent(raw any) {
 	switch ev := raw.(type) {
 	case *discordgo.Ready:
 		a.takeReads(ev.ReadState)
+		if ev.UserGuildSettings != nil {
+			for _, s := range ev.UserGuildSettings.Entries {
+				a.mutes.take(s)
+			}
+		}
 		setConnected(a, true)
 		spawn(a.keep)
 		spawn(func() { a.sayChats(bg(), chatsSaid) })
+		gen := a.subGen.Add(1)
+		spawn(func() { a.subscribeAll(gen) })
+		event("workspaces", nil)
+	case *discordgo.GuildCreate, *discordgo.GuildUpdate, *discordgo.GuildDelete:
+		// A server joined, changed (its name or icon) or left.
+		event("workspaces", nil)
+	case *discordgo.UserGuildSettingsUpdate:
+		a.mutes.take(ev.UserGuildSettings)
 	case *discordgo.Resumed, *discordgo.Connect:
 		setConnected(a, true)
 	case *discordgo.Disconnect:
@@ -1091,7 +1142,8 @@ func (a *account) onEvent(raw any) {
 			a.sayChat(ev.Channel)
 		}
 	case *discordgo.ChannelUpdate:
-		if private(ev.Channel) {
+		// A server channel the app knows is said again: its name, topic or who may write in it may have changed.
+		if private(ev.Channel) || (ev.Channel != nil && seen.knowsChat(chatID(ev.Channel.GuildID, ev.Channel.ID))) {
 			a.sayChat(ev.Channel)
 		}
 	case *discordgo.ChannelRecipientAdd:
@@ -1134,9 +1186,11 @@ func (a *account) resayChat(channel string) {
 	}
 }
 
-// passed is whether the app hears of what happens in a chat: every direct message and group, and a server channel
-// once it has been told of it.
-func passed(c chatRef) bool { return c.Guild == "" || seen.knowsChat(c.id()) }
+// passed is whether the app hears of what happens in a chat: every direct message and group, a server channel once it
+// has been told of it, and any text channel the person can see in their servers (servers.go).
+func (a *account) passed(c chatRef) bool {
+	return c.Guild == "" || seen.knowsChat(c.id()) || a.heardInServer(c)
+}
 
 // onMessage says a new message, after its chat where the app has not been told of it. A message in a server channel
 // the app does not know is passed on only if it is for the person, and from then on so is the rest of that channel.
@@ -1145,8 +1199,8 @@ func (a *account) onMessage(m *discordgo.Message) {
 	if !snowflake(c.Channel) || m.ID == "" {
 		return
 	}
-	if !passed(c) && !mentionsMe(a.me, m) {
-		// A server has many channels: one is passed on once a message in it is for the person.
+	if !a.passed(c) && !mentionsMe(a.me, m) {
+		// A channel the person can't see (or of a server not yet described): passed on once a message is for them.
 		return
 	}
 	seen.noteMsg(m.ID, m.Content)
@@ -1171,7 +1225,7 @@ func (a *account) onMessage(m *discordgo.Message) {
 // a change of its words is an edit.
 func (a *account) onEdit(m *discordgo.Message) {
 	c := chatRef{Guild: m.GuildID, Channel: m.ChannelID}
-	if m.ID == "" || !snowflake(c.Channel) || !passed(c) || m.EditedTimestamp == nil {
+	if m.ID == "" || !snowflake(c.Channel) || !a.passed(c) || m.EditedTimestamp == nil {
 		return
 	}
 	before, known := seen.noteMsg(m.ID, m.Content)
@@ -1184,7 +1238,7 @@ func (a *account) onEdit(m *discordgo.Message) {
 // onDelete says a message deleted, in a chat the app hears of.
 func (a *account) onDelete(guild, channel, id string) {
 	c := chatRef{Guild: guild, Channel: channel}
-	if id == "" || !snowflake(channel) || !passed(c) {
+	if id == "" || !snowflake(channel) || !a.passed(c) {
 		return
 	}
 	event("deleted", map[string]any{"chat": c.id(), "target": id})
@@ -1194,7 +1248,7 @@ func (a *account) onDelete(guild, channel, id string) {
 func (a *account) onReaction(r *discordgo.MessageReaction, remove bool) {
 	c := chatRef{Guild: r.GuildID, Channel: r.ChannelID}
 	emoji := emojiText(r.Emoji)
-	if r.MessageID == "" || r.UserID == "" || emoji == "" || !snowflake(c.Channel) || !passed(c) {
+	if r.MessageID == "" || r.UserID == "" || emoji == "" || !snowflake(c.Channel) || !a.passed(c) {
 		return
 	}
 	event("reaction", map[string]any{"chat": c.id(), "from": r.UserID, "target": r.MessageID, "emoji": emoji, "remove": remove})
@@ -1210,7 +1264,7 @@ func (a *account) onAck(ev *discordgo.MessageAck) {
 	if ch := a.cli.Channel(ev.ChannelID); ch != nil {
 		c.Guild = ch.GuildID
 	}
-	if !passed(c) {
+	if !a.passed(c) {
 		return
 	}
 	event("receipt", map[string]any{"chat": c.id(), "from": a.me, "id": ev.MessageID, "ts": snowflakeMS(ev.MessageID), "kind": "read"})

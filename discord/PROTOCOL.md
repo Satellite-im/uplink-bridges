@@ -13,6 +13,37 @@ used. The helper connects to Discord's gateway with it; Discord's answer (READY)
 a bot's token (`Bot …`) or one Discord refuses is an error saying so. `session.json` keeps the token, who it is, and
 the "heartbeat session" Discord's website keeps between runs.
 
+## Servers
+
+Each server is a workspace, as Slack's helper gives its workspaces (../slack/PROTOCOL.md, Workspaces), so the app lays
+both out alike. One token is every server: there is no signing in to one.
+
+- `workspaces` → `[{"id", "name", "domain", "url", "icon", "me", "my_name", "handle", "connected"}]`: every server the
+  person is in, in their own order (READY's `user_settings.guild_positions`, the rest after in READY's order). `domain`
+  is always empty; `url` is `https://discord.com/channels/<id>`; `icon` the server's picture as a file under
+  `avatars/`, null until fetched (fetched beside the answer, then a `workspaces` event); `my_name` the person's nickname
+  there, else their name.
+- `status` carries `workspaces` too, as the op gives it.
+- `channels` with `team` (a server's id; the first server without one) → `[{"id", "name", "topic", "purpose",
+  "private", "archived", "member", "members", "unread", "mentions", "last", "category", "category_id",
+  "category_position", "position", "can_send", "slowmode", "nsfw", "announce", "muted"}]`: its text and announcement
+  channels the person may see (worked out from READY's roles and the channel's overwrites; shown where that can't be
+  worked out), in Discord's order: those in no category first (`category_position` -1), then each category by its
+  `category_position`, a category's channels by `position`. `private` is a channel closed to the server's @everyone;
+  `member` is always true (Discord has no channels to join) and `all` gives the same list; `purpose`, `archived`
+  and `members` are never said. `unread` is 1 where something is new, `mentions` Discord's count of mentions unread.
+  `can_send` is whether the person may write there, `slowmode` the seconds between one person's messages, `announce`
+  an announcement channel, `muted` the channel, its category or the server muted in Discord.
+- A server channel's `chat` event carries `team`, `kind` (`channel`, or `private` as above), `name` (without #),
+  `topic`, `category`, `category_id`, `category_position`, `position`, `can_send`, `slowmode`, `nsfw`, `announce`,
+  `muted` and `mentions`, as `channels` says them.
+- `unlink` with `team` is refused: a server is left in Discord itself.
+- `workspaces` (event): the servers changed (one joined, left or renamed, or icons fetched): ask `workspaces` again.
+- `edit` with `to`, `target` and `text`: the person's own message's words, 2000 characters at most, not none.
+
+Showing a server (`channels`, or `history` of one of its channels) subscribes to its live events as the website does;
+each server is also subscribed to as the gateway connects, two seconds apart.
+
 ## Ids
 
 All are Discord's own ids (numbers, as strings), passed back unchanged:
@@ -27,7 +58,7 @@ All are Discord's own ids (numbers, as strings), passed back unchanged:
 ## Where Discord differs
 
 - `chats`: the newest 20 direct messages and groups (READY's list, sorted by their last message). When the gateway
-  connects, the newest 50 are said as `chat` events. Server channels are not listed (README.md, Server channels).
+  connects, the newest 50 are said as `chat` events. Server channels are not listed: `channels` gives them (Servers).
   `snippet` is never given: Discord's list does not carry the last message.
 - `chat`: `unread` is how many unread messages Discord counts for a direct message or a group; for a server channel
   1 means "something new" (Discord counts only mentions there). Where Discord has said nothing of a chat's read mark,

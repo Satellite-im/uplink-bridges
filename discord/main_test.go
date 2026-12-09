@@ -34,9 +34,18 @@ var (
 	groupID  = idAt(t0 - 5e9)
 	serverID = idAt(t0 - 4e9)
 	chanID   = idAt(t0 - 3e9)
-	msg1     = idAt(t0 + 1000)
-	msg2     = idAt(t0 + 2000)
-	msg3     = idAt(t0 + 3000)
+	// A second server, and more of the first's channels: a category, one in it, one closed to everyone, one hidden
+	// from the person, a voice channel and an announcement channel.
+	server2ID = idAt(t0 - 3.9e9)
+	catID     = idAt(t0 - 3.8e9)
+	clubID    = idAt(t0 - 3.7e9)
+	modsID    = idAt(t0 - 3.6e9)
+	secretID  = idAt(t0 - 3.5e9)
+	voiceID   = idAt(t0 - 3.4e9)
+	newsID    = idAt(t0 - 3.3e9)
+	msg1      = idAt(t0 + 1000)
+	msg2      = idAt(t0 + 2000)
+	msg3      = idAt(t0 + 3000)
 
 	me  = &discordgo.User{ID: meID, Username: "mo", GlobalName: "Mo Example", Discriminator: "0"}
 	ann = &discordgo.User{ID: annID, Username: "ann", GlobalName: "Ann Lee", Discriminator: "0", Avatar: "a1b2"}
@@ -59,6 +68,11 @@ type fake struct {
 	sent     []*discordgo.MessageSend
 	sendErr  error
 	closed   bool
+	// The servers in the person's order, their settings, and what the person may do in each channel (a channel left
+	// out can't be worked out).
+	order    []string
+	settings []*discordgo.UserGuildSettings
+	perms    map[string]int64
 }
 
 func (f *fake) note(format string, a ...any) {
@@ -82,7 +96,7 @@ func (f *fake) Open() error {
 	if f.openErr != nil {
 		return f.openErr
 	}
-	f.handler(&discordgo.Ready{User: me, PrivateChannels: f.chans, ReadState: f.reads})
+	f.handler(&discordgo.Ready{User: me, PrivateChannels: f.chans, ReadState: f.reads, UserGuildSettings: &discordgo.UserGuildSettingsList{Entries: f.settings}})
 	f.handler(&discordgo.Connect{})
 	return nil
 }
@@ -95,6 +109,28 @@ func (f *fake) Heartbeat() *discordgo.HeartbeatSession {
 	return &hb
 }
 func (f *fake) Guild(id string) *discordgo.Guild { return f.guilds[id] }
+func (f *fake) Guilds() []*discordgo.Guild {
+	var all []*discordgo.Guild
+	for _, id := range []string{serverID, server2ID} {
+		if g := f.guilds[id]; g != nil {
+			all = append(all, g)
+		}
+	}
+	return inOrder(all, f.order)
+}
+func (f *fake) GuildSettings() []*discordgo.UserGuildSettings { return f.settings }
+func (f *fake) Permissions(channel string) (int64, bool) {
+	p, ok := f.perms[channel]
+	return p, ok
+}
+func (f *fake) Subscribe(guild string) error {
+	f.note("subscribe %s", guild)
+	return nil
+}
+func (f *fake) Edit(_ context.Context, c chatRef, message, text string) (*discordgo.Message, error) {
+	f.note("edit %s %s %s", c.id(), message, text)
+	return &discordgo.Message{ID: message, ChannelID: c.Channel, Content: text}, nil
+}
 func (f *fake) Channel(id string) *discordgo.Channel {
 	for _, c := range f.chans {
 		if c.ID == id {
@@ -186,11 +222,31 @@ func (f *fake) Get(_ context.Context, url string, w io.Writer, limit int64) erro
 func newFake() *fake {
 	dm := &discordgo.Channel{ID: dmID, Type: discordgo.ChannelTypeDM, LastMessageID: msg2, Recipients: []*discordgo.User{ann}}
 	group := &discordgo.Channel{ID: groupID, Type: discordgo.ChannelTypeGroupDM, LastMessageID: msg1, Recipients: []*discordgo.User{ann, ben}}
-	text := &discordgo.Channel{ID: chanID, GuildID: serverID, Name: "general", Type: discordgo.ChannelTypeGuildText}
+	text := &discordgo.Channel{ID: chanID, GuildID: serverID, Name: "general", Type: discordgo.ChannelTypeGuildText, Position: 1, LastMessageID: msg2, Topic: "say hi"}
+	cat := &discordgo.Channel{ID: catID, GuildID: serverID, Name: "Clubs", Type: discordgo.ChannelTypeGuildCategory, Position: 0}
+	club := &discordgo.Channel{ID: clubID, GuildID: serverID, ParentID: catID, Name: "sci-fi", Type: discordgo.ChannelTypeGuildText, Position: 2, RateLimitPerUser: 10, NSFW: true}
+	mods := &discordgo.Channel{ID: modsID, GuildID: serverID, ParentID: catID, Name: "mods", Type: discordgo.ChannelTypeGuildText, Position: 1,
+		PermissionOverwrites: []*discordgo.PermissionOverwrite{{ID: serverID, Type: discordgo.PermissionOverwriteTypeRole, Deny: discordgo.PermissionViewChannel}}}
+	secret := &discordgo.Channel{ID: secretID, GuildID: serverID, Name: "secret", Type: discordgo.ChannelTypeGuildText, Position: 3}
+	voice := &discordgo.Channel{ID: voiceID, GuildID: serverID, Name: "Lounge", Type: discordgo.ChannelTypeGuildVoice, Position: 0}
+	news := &discordgo.Channel{ID: newsID, GuildID: serverID, Name: "news", Type: discordgo.ChannelTypeGuildNews, Position: 0}
 	return &fake{
-		chans:  []*discordgo.Channel{group, dm},
-		guilds: map[string]*discordgo.Guild{serverID: {ID: serverID, Name: "Book Club", Channels: []*discordgo.Channel{text}}},
-		reads:  &discordgo.ReadStateList{Entries: []*discordgo.ReadState{{ID: dmID, LastMessageID: discordgo.StringOrInt(msg1), MentionCount: 1}, {ID: groupID, LastMessageID: discordgo.StringOrInt(msg1)}}},
+		chans: []*discordgo.Channel{group, dm},
+		guilds: map[string]*discordgo.Guild{
+			serverID: {ID: serverID, Name: "Book Club", Icon: "bc1", Channels: []*discordgo.Channel{text, cat, club, mods, secret, voice, news},
+				Members: []*discordgo.Member{{User: me, Nick: "Mo the reader"}}},
+			server2ID: {ID: server2ID, Name: "Chess"},
+		},
+		order:    []string{server2ID},
+		settings: []*discordgo.UserGuildSettings{{GuildID: serverID, ChannelOverrides: []*discordgo.UserGuildSettingsChannelOverride{{ChannelID: catID, Muted: true}}}},
+		perms: map[string]int64{
+			chanID:   discordgo.PermissionViewChannel | discordgo.PermissionSendMessages,
+			clubID:   discordgo.PermissionViewChannel | discordgo.PermissionSendMessages,
+			modsID:   discordgo.PermissionAdministrator,
+			secretID: 0,
+			newsID:   discordgo.PermissionViewChannel,
+		},
+		reads: &discordgo.ReadStateList{Entries: []*discordgo.ReadState{{ID: dmID, LastMessageID: discordgo.StringOrInt(msg1), MentionCount: 1}, {ID: groupID, LastMessageID: discordgo.StringOrInt(msg1)}, {ID: chanID, LastMessageID: discordgo.StringOrInt(msg1), MentionCount: 2}}},
 		messages: map[string][]*discordgo.Message{
 			dmID: {
 				{ID: msg2, ChannelID: dmID, Author: me, Content: "see you then", Timestamp: time.UnixMilli(t0 + 2000), Type: discordgo.MessageTypeReply,
@@ -203,6 +259,7 @@ func newFake() *fake {
 		},
 		files: map[string]string{
 			"https://cdn.discordapp.com/avatars/" + annID + "/a1b2.png?size=128": "PNG-ann",
+			"https://cdn.discordapp.com/icons/" + serverID + "/bc1.png?size=128": "PNG-club",
 			"https://cdn.discordapp.com/attachments/1/77/menu.pdf?ex=2":          "%PDF fresh",
 		},
 	}
@@ -248,6 +305,7 @@ func setup(t *testing.T) *harness {
 	out = json.NewEncoder(h.buf)
 	out.SetEscapeHTML(false)
 	seen.reset()
+	subscribePace = time.Millisecond
 	mu.Lock()
 	acct, connected = nil, false
 	mu.Unlock()
@@ -584,7 +642,7 @@ func TestSignInAndChats(t *testing.T) {
 		}
 	}
 	st, _ := do(request{ID: 2, Op: "status"})
-	if got := encode(t, st); got != `{"connected":true,"handle":"mo","linked":true,"me":"`+meID+`","name":"Mo Example"}` {
+	if got := encode(t, st); !strings.HasPrefix(got, `{"connected":true,"handle":"mo","linked":true,"me":"`+meID+`","name":"Mo Example","workspaces":[{"id":"`+server2ID+`"`) {
 		t.Fatalf("status: %s", got)
 	}
 
@@ -710,7 +768,7 @@ func TestSendAndOthers(t *testing.T) {
 	if _, err := do(request{ID: 9, Op: "read", To: groupID}); err != nil || !h.f.called("ack "+groupID+" "+msg1) {
 		t.Fatalf("read the newest: %v %v", err, h.f.calls)
 	}
-	if _, err := do(request{ID: 10, Op: "edit", To: dmID}); err == nil || !strings.Contains(err.Error(), "does not know") {
+	if _, err := do(request{ID: 10, Op: "pins", To: dmID}); err == nil || !strings.Contains(err.Error(), "does not know") {
 		t.Fatalf("an unknown op: %v", err)
 	}
 
@@ -854,15 +912,20 @@ func TestLiveEvents(t *testing.T) {
 		t.Fatalf("receipt: %v", e)
 	}
 
-	// A server message not for the person is passed over; one that mentions them brings its chat first.
+	// A message in a channel the person can't see is passed over; one in a channel they can is passed on, its chat
+	// (with what the server's layout needs) said first.
 	chat := chatID(serverID, chanID)
-	a.onEvent(&discordgo.MessageCreate{Message: &discordgo.Message{ID: idAt(t0 + 5000), ChannelID: chanID, GuildID: serverID, Author: ben, Content: "anyone?"}})
+	a.onEvent(&discordgo.MessageCreate{Message: &discordgo.Message{ID: idAt(t0 + 5000), ChannelID: secretID, GuildID: serverID, Author: ben, Content: "anyone?"}})
 	a.onEvent(&discordgo.MessageCreate{Message: &discordgo.Message{ID: idAt(t0 + 6000), ChannelID: chanID, GuildID: serverID, Author: ben, Member: &discordgo.Member{Nick: "Benny"},
 		Content: "<@" + meID + "> you in?", Mentions: []*discordgo.User{me}}})
 	msgs := h.events("message")
 	last := msgs[len(msgs)-1]
 	if len(msgs) != 2 || last["chat"] != chat || last["group"] != true || last["name"] != "Benny" || last["text"] != "@Mo Example you in?" {
 		t.Fatalf("server messages: %v", msgs)
+	}
+	said := h.waitFor("chat", func(e map[string]any) bool { return e["id"] == chat })
+	if said["team"] != serverID || said["kind"] != "channel" || said["name"] != "general" || said["topic"] != "say hi" || said["can_send"] != true {
+		t.Fatalf("server chat: %v", said)
 	}
 	lines := h.buf.lines()
 	chatAt, msgAt := -1, -1
@@ -877,7 +940,7 @@ func TestLiveEvents(t *testing.T) {
 	if chatAt < 0 || chatAt > msgAt {
 		t.Fatalf("the chat was not said before its first message: %v", lines)
 	}
-	// From then on that channel is followed.
+	// And so is the rest of it.
 	a.onEvent(&discordgo.MessageCreate{Message: &discordgo.Message{ID: idAt(t0 + 7000), ChannelID: chanID, GuildID: serverID, Author: ben, Content: "ok"}})
 	if len(h.events("message")) != 3 {
 		t.Fatalf("a followed channel's message was passed over: %v", h.events("message"))
@@ -943,4 +1006,114 @@ func TestServeWithSavedSession(t *testing.T) {
 	}
 	h.waitFor("connected", nil)
 	h.waitFor("chat", func(e map[string]any) bool { return e["id"] == dmID })
+}
+
+func TestServers(t *testing.T) {
+	h := setup(t)
+	h.signIn()
+	a := current()
+
+	// Servers in the person's own order (Chess first, as guild_positions says), each as a workspace. Book Club's icon
+	// is fetched beside the first answer, and a `workspaces` event says to ask again.
+	ws, err := do(request{ID: 2, Op: "workspaces"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := ws.([]workspaceOut)
+	if len(list) != 2 || list[0].ID != server2ID || list[1].ID != serverID || list[1].Name != "Book Club" || list[1].MyName != "Mo the reader" ||
+		list[0].MyName != "Mo Example" || list[1].URL != "https://discord.com/channels/"+serverID || list[1].Me != meID {
+		t.Fatalf("workspaces: %s", encode(t, list))
+	}
+	h.waitFor("workspaces", nil)
+	list = a.workspaces()
+	if list[1].Icon == nil || list[0].Icon != nil {
+		t.Fatalf("icons: %s", encode(t, list))
+	}
+	if st := status(); len(st["workspaces"].([]workspaceOut)) != 2 {
+		t.Fatalf("status: %v", st)
+	}
+
+	// Its channels: text and announcement ones the person can see, in Discord's order (no category first, then each
+	// category's), with what Discord says of each. Voice and the hidden channel are left out.
+	res, err := do(request{ID: 3, Op: "channels", Team: serverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chans := res.([]channelOut)
+	var names []string
+	for _, c := range chans {
+		names = append(names, c.Name)
+	}
+	if strings.Join(names, " ") != "news general mods sci-fi" {
+		t.Fatalf("channels: %v", names)
+	}
+	news, general, mods, club := chans[0], chans[1], chans[2], chans[3]
+	if !news.Announce || news.CanSend || news.Category != "" {
+		t.Fatalf("news: %+v", news)
+	}
+	if general.ID != chatID(serverID, chanID) || general.Topic != "say hi" || !general.CanSend || general.Unread != 1 || general.Mentions != 2 || general.Muted || !general.Member {
+		t.Fatalf("general: %+v", general)
+	}
+	if !mods.Private || !mods.CanSend || mods.Category != "Clubs" || mods.CategoryID != catID || !mods.Muted {
+		t.Fatalf("mods: %+v", mods)
+	}
+	if club.Slowmode != 10 || !club.NSFW || club.Private {
+		t.Fatalf("sci-fi: %+v", club)
+	}
+	// Showing a server subscribes to it, as the website does; every server is subscribed to as the gateway connects.
+	deadline := time.Now().Add(5 * time.Second)
+	for !(h.f.called("subscribe "+serverID) && h.f.called("subscribe "+server2ID)) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !h.f.called("subscribe "+serverID) || !h.f.called("subscribe "+server2ID) {
+		t.Fatalf("subscriptions: %v", h.f.calls)
+	}
+	if _, err := do(request{ID: 4, Op: "channels", Team: idAt(t0)}); err == nil {
+		t.Fatal("a server the person is not in was listed")
+	}
+
+	// An edit of the person's own message.
+	if _, err := do(request{ID: 5, Op: "edit", To: chatID(serverID, chanID), Target: msg2, Text: "see you at 6"}); err != nil {
+		t.Fatal(err)
+	}
+	if !h.f.called("edit " + chatID(serverID, chanID) + " " + msg2 + " see you at 6") {
+		t.Fatalf("edit: %v", h.f.calls)
+	}
+	if _, err := do(request{ID: 6, Op: "edit", To: dmID, Target: msg2, Text: ""}); err == nil {
+		t.Fatal("an edit to nothing was taken")
+	}
+
+	// A server is not signed out of on its own: one token is every server.
+	if _, err := do(request{ID: 7, Op: "unlink", Team: serverID}); err == nil || current() == nil {
+		t.Fatal("unlink of one server signed out")
+	}
+
+	// Muting the server in Discord mutes every channel in it.
+	a.onEvent(&discordgo.UserGuildSettingsUpdate{UserGuildSettings: &discordgo.UserGuildSettings{GuildID: serverID, Muted: true}})
+	res, _ = do(request{ID: 8, Op: "channels", Team: serverID})
+	if !res.([]channelOut)[1].Muted {
+		t.Fatalf("muted server: %+v", res)
+	}
+	// A mute that has run out is none.
+	past := time.Now().Add(-time.Hour)
+	a.onEvent(&discordgo.UserGuildSettingsUpdate{UserGuildSettings: &discordgo.UserGuildSettings{GuildID: serverID, Muted: true, MuteConfig: &discordgo.MuteConfig{EndTime: &past}}})
+	res, _ = do(request{ID: 9, Op: "channels", Team: serverID})
+	if res.([]channelOut)[1].Muted {
+		t.Fatalf("a mute that ran out: %+v", res)
+	}
+
+	// Servers joined or left are said.
+	before := len(h.events("workspaces"))
+	a.onEvent(&discordgo.GuildDelete{Guild: &discordgo.Guild{ID: server2ID}})
+	if len(h.events("workspaces")) != before+1 {
+		t.Fatal("a server left was not said")
+	}
+}
+
+func TestInOrder(t *testing.T) {
+	a, b, c := &discordgo.Guild{ID: "1"}, &discordgo.Guild{ID: "2"}, &discordgo.Guild{ID: "3", Unavailable: true}
+	got := inOrder([]*discordgo.Guild{a, b, c}, []string{"2"})
+	if len(got) != 2 || got[0] != b || got[1] != a {
+		t.Fatalf("order: %v", got)
+	}
 }
