@@ -91,10 +91,28 @@ type request struct {
 	Emoji    string          `json:"emoji"`
 	Remove   bool            `json:"remove"`
 	Pointer  json.RawMessage `json:"pointer"`
-	Who      string          `json:"who"`
-	// A server, for the ops that name one (servers.go).
-	Team string `json:"team"`
-	All  bool   `json:"all"`
+	Who      whoArg          `json:"who"`
+	// A server, for the ops that name one (servers.go), and what people.go's ops take.
+	Team    string `json:"team"`
+	All     bool   `json:"all"`
+	Cursor  string `json:"cursor"`
+	Query   string `json:"query"`
+	Private bool   `json:"private"`
+}
+
+// whoArg is a request's `who`: one person's id (who, profile, open) or several (presence).
+type whoArg struct {
+	id   string
+	list []string
+}
+
+func (w *whoArg) UnmarshalJSON(b []byte) error {
+	if err := json.Unmarshal(b, &w.id); err == nil {
+		w.list = []string{w.id}
+		return nil
+	}
+	w.id = ""
+	return json.Unmarshal(b, &w.list)
 }
 
 // account is one signed-in session: the library's client and who it is.
@@ -117,6 +135,11 @@ type account struct {
 	subLock    sync.Mutex
 	subscribed map[string]bool
 	subGen     atomic.Int64
+
+	// Who is present, as Discord last said; the member searches waiting for their answer, by nonce (people.go).
+	presence  presences
+	chunkLock sync.Mutex
+	chunks    map[string]chan struct{}
 }
 
 var (
@@ -268,12 +291,13 @@ func current() *account {
 
 // newAccount makes the library's client for a session. Nothing is asked of Discord yet.
 func newAccount(s session) (*account, error) {
-	a := &account{token: s.Token, me: s.Me, name: s.Name, handle: s.Handle, reads: map[string]readMark{}, stop: make(chan struct{}), subscribed: map[string]bool{}}
+	a := &account{token: s.Token, me: s.Me, name: s.Name, handle: s.Handle, reads: map[string]readMark{}, stop: make(chan struct{}), subscribed: map[string]bool{}, chunks: map[string]chan struct{}{}}
 	cli, err := newClient(s.Token, s.Heartbeat, a.onEvent)
 	if err != nil {
 		return nil, err
 	}
 	a.cli = cli
+	a.nameChannels()
 	return a, nil
 }
 
@@ -526,13 +550,48 @@ func (a *account) do(ctx context.Context, r request) (any, error) {
 	case "download":
 		return nil, a.download(ctx, r.Pointer, r.Path)
 	case "who":
-		return a.who(ctx, r.Who)
+		return a.who(ctx, r.Who.id)
 	case "workspaces":
 		return a.workspaces(), nil
 	case "channels":
 		return a.channels(r.Team)
 	case "edit":
 		return a.edit(ctx, r)
+	case "channel_members":
+		return a.channelMembers(r)
+	case "people":
+		return a.people(r)
+	case "profile":
+		return a.profile(ctx, r)
+	case "presence":
+		return a.presenceOf(r)
+	case "open":
+		return a.openDM(ctx, r)
+	case "typing":
+		c, err := parseChat(r.To)
+		if err != nil {
+			return nil, err
+		}
+		return nil, a.cli.Typing(ctx, c)
+	case "pins":
+		return a.pins(ctx, r)
+	case "pin":
+		c, err := parseChat(r.To)
+		if err != nil {
+			return nil, err
+		}
+		if !snowflake(r.Target) {
+			return nil, errors.New("no message to pin")
+		}
+		return nil, a.cli.Pin(ctx, c, r.Target, r.Remove)
+	case "topic":
+		return nil, a.setTopic(ctx, r)
+	case "create_channel":
+		return a.createChannel(ctx, r)
+	case "search":
+		return a.search(ctx, r)
+	case "emoji":
+		return a.emoji(r)
 	}
 	return nil, fmt.Errorf("the Discord helper does not know %q", r.Op)
 }
@@ -1131,6 +1190,12 @@ func (a *account) onEvent(raw any) {
 		event("workspaces", nil)
 	case *discordgo.UserGuildSettingsUpdate:
 		a.mutes.take(ev.UserGuildSettings)
+	case *discordgo.PresenceUpdate:
+		a.onPresence(ev)
+	case *discordgo.TypingStart:
+		a.onTyping(ev)
+	case *discordgo.GuildMembersChunk:
+		a.onChunk(ev)
 	case *discordgo.Resumed, *discordgo.Connect:
 		setConnected(a, true)
 	case *discordgo.Disconnect:
@@ -1225,7 +1290,14 @@ func (a *account) onMessage(m *discordgo.Message) {
 // a change of its words is an edit.
 func (a *account) onEdit(m *discordgo.Message) {
 	c := chatRef{Guild: m.GuildID, Channel: m.ChannelID}
-	if m.ID == "" || !snowflake(c.Channel) || !a.passed(c) || m.EditedTimestamp == nil {
+	if m.ID == "" || !snowflake(c.Channel) || !a.passed(c) {
+		return
+	}
+	// A link's preview arriving, a bot changing its embeds, a poll's votes: the cards, in place (markup.go).
+	if cards := cardsOf(m); len(cards) > 0 {
+		event("cards", map[string]any{"chat": c.id(), "target": m.ID, "cards": cards})
+	}
+	if m.EditedTimestamp == nil {
 		return
 	}
 	before, known := seen.noteMsg(m.ID, m.Content)

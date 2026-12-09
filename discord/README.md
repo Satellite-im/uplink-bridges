@@ -43,7 +43,13 @@ Each server the person is in is a workspace to the app, laid out as it lays out 
 lib/inbox/workspaces.dart; PROTOCOL.md, Servers): `workspaces` lists them in the person's own order, `channels` a
 server's text and announcement channels the person may see, in Discord's order under their categories, and a server
 channel's `chat` carries what the layout needs (its server, category, topic, whether the person may write in it, its
-slowmode, whether it is muted). Voice and stage channels are left out, and so are forums and threads for now.
+slowmode, whether it is muted). Voice and stage channels are left out. Open threads are listed under their channels,
+and a forum's posts in the forum's place.
+
+The rest of what the app offers a Slack workspace is there too: a server's people (those met, and those Discord's
+member search finds by name), profiles and presence, a direct message opened from a profile, typing marks both ways,
+pins, Discord's own search, the server's emoji, a channel's topic and new channels. Messages carry bots' embeds, link
+previews and polls as cards, and Discord's mentions of channels and roles, times and headings as words.
 
 `chats` still lists direct messages and groups only: a server's channels come from `channels`, and a channel becomes a
 chat (`guild:<server id>:<channel id>`, `group` true, titled `Server › #channel`) when a message arrives in it or the
@@ -63,22 +69,20 @@ answered as expected, and the helper said "Discord did not take that token"). No
 a real account. The least sure parts: sending files (`send_media`, Discord's upload-then-attach flow), whether the
 server subscriptions (op 14, as mautrix-discord sends them) bring every channel's messages in large servers, whether
 working out who may see a channel from READY's roles matches Discord's own (a channel is shown where it can't be
-worked out), the
+worked out), the shape of the search answer (the website's, not documented), the member search's answer to a
+person's session, the
 unread counts, and whether Discord asks for a captcha when sending to someone new from here.
 
 ## Not yet
 
-- A server's people, profiles, presence, pins, search, its own emoji listed, typing marks and new channels (the rest
-  of what the app offers a Slack workspace).
+- A whole server's member list (only those met or searched for), and role colours.
 - Hiding a server from the app's rail, and joining one from an invite.
-- Threads and forum posts: their messages are passed over.
+- Archived threads; creating threads or forum posts; voting in a poll.
 - Reactions by others already on the messages of `history`: Discord says only how many there are, so only the
   person's own are given. Reactions made while connected are said (`reaction`), others' included.
 - `receipt` from others: Discord does not tell anyone when others have read a message. Only the person's own reads
   in Discord's own app are said.
 - A server's own emoji as a reaction is sent only given as `name:id` or `<:name:id>`; `:name:` alone is refused.
-- Starting a new direct message, typing marks, calls, voice messages as such (they arrive as audio files),
-  stickers drawn as Discord's own animations (Lottie), embeds and link previews, polls, pins.
-- Bold, links, spoilers and other Markdown in a message: the words are given as written, with mentions turned into
-  names and a server's own emoji into `:name:`.
+- Calls, voice messages as such (they arrive as audio files), stickers drawn as Discord's own animations (Lottie),
+  a server's own emoji drawn as pictures inside a message's words (they are `:name:`).
 - Signing in with an email and a password, or with the website's QR code: the token only.

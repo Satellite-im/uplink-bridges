@@ -40,6 +40,46 @@ both out alike. One token is every server: there is no signing in to one.
 - `unlink` with `team` is refused: a server is left in Discord itself.
 - `workspaces` (event): the servers changed (one joined, left or renamed, or icons fetched): ask `workspaces` again.
 - `edit` with `to`, `target` and `text`: the person's own message's words, 2000 characters at most, not none.
+- Threads: `channels` lists a server's open threads (not archived or locked) the person may see, each right after its
+  channel, with `thread` true, `parent` (its channel's chat id) and `parent_name`; a forum's posts are threads, listed
+  in the forum's place (the forum itself holds no messages and is left out). A thread's `chat` event carries the same
+  three. `can_send` is Discord's "send messages in threads" in its channel.
+- `channel_members` with `to` and `cursor` → `{"members": [person], "next"}`: the people this run has met in the
+  server who may see the channel, by name, 100 a page (`next` the cursor of the next page, "" at the end). A person is
+  `{"id", "name", "handle", "avatar", "title", "status_text", "status_emoji", "tz", "presence", "bot", "admin",
+  "owner", "email", "phone"}`: `title` their highest shown-apart role, `admin` a role with Administrator, `owner` the
+  server's owner; `presence` `active` (online, do not disturb) or `away` (idle, offline), "" where Discord has not
+  said; `tz`, `email` and `phone` are never said. Discord gives no one's session a whole server's members (the
+  website's side panel is filled range by range): those met are READY's, those of messages, and those a search found.
+- `people` with `team` and `query` → `[person]`, 50 at most: those met whose name or username has the query in it. A
+  query is first asked of Discord's member search (gateway op 8, as the website's @-box does), waiting two seconds at
+  most for its answer.
+- `profile` with `team` and `who` → person, with their custom status.
+- `presence` with `who` (a list of ids) → `{id: presence}`; `presence` (event) `{"id", "presence"}` when Discord says
+  someone's changed.
+- `open` with `who` → the direct message with them, as a `chat` (made where there is none; nothing is sent). It is the
+  account's, of no server.
+- `typing` with `to`: the person is typing. `typing` (event) `{"chat", "from"}`: someone else is, in a chat the helper
+  passes on.
+- `pins` with `to` → `{"messages": [message]}`; `pin` with `to`, `target` and `remove`.
+- `topic` with `to` and `text`: a channel's topic, 1024 characters at most.
+- `create_channel` with `team`, `name` and `private` → the new channel's `chat`: a text channel, its name as Discord
+  keeps one (`Book Swap` → `book-swap`); a private one is closed to @everyone and open to the person.
+- `search` with `team` and `query` → `{"messages": [message]}`: Discord's own search of the server, newest first,
+  each message with its `chat`.
+- `emoji` with `team` → `[{"name", "url", "alias"}]`: the server's own emoji, by name (`alias` always empty).
+- Discord refuses, in its own words, what the person may not do (pin, topic, a new channel without Manage Channels).
+
+### What a message carries
+
+- Discord's markup the app draws as written (bold, italics, strikes, code, quotes, spoilers, `[words](link)`) is
+  passed on; mentions of people, channels and roles become `@name`, `#channel`, `@role`; a server's own emoji
+  `:name:`; a time written for each reader's clock (`<t:…>`) a date in UTC; a heading a bold line; small print
+  (`-#`) plain words; a command's mention `/name`.
+- `cards`: a bot's embeds and a link's preview as cards, as Slack's helper gives an app's attachments (`color`,
+  `author`, `title`, `link`, `text`, `fields`, `footer`, `ts`); a picture's or a video's preview alone is passed over.
+  A poll is a card too: its question, each answer's votes, when it ends. `cards` (event) `{"chat", "target",
+  "cards"}` when a message's change brings them (a link's preview arriving, a poll's votes).
 
 Showing a server (`channels`, or `history` of one of its channels) subscribes to its live events as the website does;
 each server is also subscribed to as the gateway connects, two seconds apart.

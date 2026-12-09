@@ -184,6 +184,13 @@ type channelOut struct {
 	NSFW             bool   `json:"nsfw"`
 	Announce         bool   `json:"announce"`
 	Muted            bool   `json:"muted"`
+	// A thread (people.go): the chat id of the channel or forum it is in, and that one's name. A thread is listed right
+	// under its channel; a forum's posts under the forum's name (the forum itself holds no messages and is not listed).
+	Thread     bool   `json:"thread"`
+	Parent     string `json:"parent,omitempty"`
+	ParentName string `json:"parent_name,omitempty"`
+	// What the list is ordered by: the channel itself, or a thread's channel.
+	base string
 }
 
 // hiddenFromEveryone is whether a channel is closed to the server's everyone (its @everyone role, whose id is the
@@ -197,15 +204,25 @@ func hiddenFromEveryone(guild string, ch *discordgo.Channel) bool {
 	return false
 }
 
-// canSee is whether the person may see a server's channel. Where Discord's state can't say, a channel is taken as
-// seen: Discord itself refuses what may not be read.
+// canSee is whether the person may see a server's channel (a thread: its channel). Where Discord's state can't say,
+// a channel is taken as seen: Discord itself refuses what may not be read.
 func (a *account) canSee(ch *discordgo.Channel) bool {
+	if thread(ch) {
+		if parent := a.cli.Channel(ch.ParentID); parent != nil {
+			ch = parent
+		}
+	}
 	p, ok := a.cli.Permissions(ch.ID)
 	return !ok || p&discordgo.PermissionAdministrator != 0 || p&discordgo.PermissionViewChannel != 0
 }
 
 // canSend is whether the person may write in a server's channel; true where it can't be worked out.
 func (a *account) canSend(ch *discordgo.Channel) bool {
+	if thread(ch) {
+		if parent := a.cli.Channel(ch.ParentID); parent != nil {
+			return a.canSendInThread(parent)
+		}
+	}
 	p, ok := a.cli.Permissions(ch.ID)
 	return !ok || p&discordgo.PermissionAdministrator != 0 || p&discordgo.PermissionSendMessages != 0
 }
@@ -220,6 +237,12 @@ func (a *account) serverChannels(g *discordgo.Guild) (chans []*discordgo.Channel
 	}
 	for _, ch := range g.Channels {
 		if textChannel(ch) && a.canSee(ch) {
+			chans = append(chans, ch)
+		}
+	}
+	// Open threads, of a text channel or a forum the person can see.
+	for _, ch := range g.Threads {
+		if threadOpen(ch) && a.canSee(ch) {
 			chans = append(chans, ch)
 		}
 	}
@@ -244,7 +267,22 @@ func (a *account) channelInfo(g *discordgo.Guild, ch *discordgo.Channel, cats ma
 		// Where a category is not known, its channels sort before every category, as Discord's own list has them.
 		CategoryPosition: -1,
 	}
-	if cat := cats[ch.ParentID]; cat != nil {
+	c.base = ch.ID
+	placed := ch
+	if thread(ch) {
+		c.Thread, c.Private, c.Topic, c.Announce = true, ch.Type == discordgo.ChannelTypeGuildPrivateThread, "", false
+		if parent := a.cli.Channel(ch.ParentID); parent != nil {
+			c.Parent, c.ParentName, c.base, placed = chatID(g.ID, parent.ID), parent.Name, parent.ID, parent
+			c.Position = parent.Position
+			if c.Slowmode == 0 {
+				c.Slowmode = parent.RateLimitPerUser
+			}
+			c.NSFW = c.NSFW || parent.NSFW
+		}
+	}
+	if cat := cats[placed.ParentID]; cat != nil {
+		c.Category, c.CategoryID, c.CategoryPosition = cat.Name, cat.ID, cat.Position
+	} else if cat := a.cli.Channel(placed.ParentID); cat != nil && cat.Type == discordgo.ChannelTypeGuildCategory {
 		c.Category, c.CategoryID, c.CategoryPosition = cat.Name, cat.ID, cat.Position
 	}
 	if r := a.readOf(ch.ID); r != nil {
@@ -259,7 +297,14 @@ func (a *account) channelInfo(g *discordgo.Guild, ch *discordgo.Channel, cats ma
 // channelOrder is Discord's own order of a server's list: channels in no category first, then each category in its
 // place, its channels in theirs (ids settle a tie, as Discord's do).
 func channelOrder(x, y channelOut) int {
-	return cmp.Or(cmp.Compare(x.CategoryPosition, y.CategoryPosition), cmp.Compare(x.CategoryID, y.CategoryID), cmp.Compare(x.Position, y.Position), cmp.Compare(len(x.ID), len(y.ID)), cmp.Compare(x.ID, y.ID))
+	thread := func(c channelOut) int {
+		if c.Thread {
+			return 1
+		}
+		return 0
+	}
+	return cmp.Or(cmp.Compare(x.CategoryPosition, y.CategoryPosition), cmp.Compare(x.CategoryID, y.CategoryID), cmp.Compare(x.Position, y.Position),
+		cmp.Compare(len(x.base), len(y.base)), cmp.Compare(x.base, y.base), cmp.Compare(thread(x), thread(y)), cmp.Compare(len(x.ID), len(y.ID)), cmp.Compare(x.ID, y.ID))
 }
 
 // channels answers `channels`: a server's channels the person can see, in Discord's order. Discord has no channels
@@ -345,7 +390,7 @@ func (a *account) heardInServer(c chatRef) bool {
 	if ch == nil {
 		return false
 	}
-	return textChannel(ch) && a.canSee(ch)
+	return (textChannel(ch) || thread(ch)) && a.canSee(ch)
 }
 
 // serverChat adds to a server channel's `chat` what the app lays the server out by (lib/inbox/workspaces.dart).
@@ -376,6 +421,9 @@ func (a *account) serverChat(c chatOut, ch *discordgo.Channel) map[string]any {
 	f["category"], f["category_id"], f["category_position"], f["position"] = info.Category, info.CategoryID, info.CategoryPosition, info.Position
 	f["can_send"], f["slowmode"], f["nsfw"], f["announce"], f["muted"] = info.CanSend, info.Slowmode, info.NSFW, info.Announce, info.Muted
 	f["mentions"] = info.Mentions
+	if info.Thread {
+		f["thread"], f["parent"], f["parent_name"] = true, info.Parent, info.ParentName
+	}
 	return f
 }
 
