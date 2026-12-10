@@ -234,7 +234,7 @@ func untilMS(t time.Time) int64 {
 func (a *account) mutesChanged(guild string, all bool) {
 	for _, id := range seen.knownChats() {
 		c, err := parseChat(id)
-		if err != nil || (!all && c.Guild != guild) {
+		if err != nil || (!all && c.Guild != guild) || a.leftOut(c.Guild) {
 			continue
 		}
 		ch := a.cli.Channel(c.Channel)
@@ -524,10 +524,46 @@ func (a *account) server(team string) (*discordgo.Guild, error) {
 
 // --- live events ----------------------------------------------------------------------------------------------------
 
-// subscribe asks for a server's live events, once a connection.
+// leaveOut notes the servers the person left out of Uplink (Matt, 2026-12-10: "allow picking and choosing which
+// discord servers to sync in uplink from the plugin settings page"), in place of those noted before: from now on
+// nothing of them is passed on, and they are not subscribed to. One brought back in is subscribed to again.
+func (a *account) leaveOut(teams []string) {
+	off := map[string]bool{}
+	for _, t := range teams {
+		if snowflake(t) {
+			off[t] = true
+		}
+	}
+	a.subLock.Lock()
+	var back []string
+	for g := range a.off {
+		if !off[g] {
+			back = append(back, g)
+		}
+	}
+	a.off = off
+	a.subLock.Unlock()
+	for _, g := range back {
+		if a.cli.Guild(g) != nil {
+			a.subscribe(g)
+		}
+	}
+}
+
+// leftOut is whether the person left server [guild] out of Uplink.
+func (a *account) leftOut(guild string) bool {
+	if guild == "" {
+		return false
+	}
+	a.subLock.Lock()
+	defer a.subLock.Unlock()
+	return a.off[guild]
+}
+
+// subscribe asks for a server's live events, once a connection; never one the person left out.
 func (a *account) subscribe(guild string) {
 	a.subLock.Lock()
-	if a.subscribed[guild] {
+	if a.subscribed[guild] || a.off[guild] {
 		a.subLock.Unlock()
 		return
 	}

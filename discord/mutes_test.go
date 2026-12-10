@@ -49,17 +49,21 @@ func TestServerMutes(t *testing.T) {
 		}
 		return got
 	}
-	// The chat as said the [n]th time (waiting for it).
-	saidAt := func(id string, n int) map[string]any {
+	// The chat as said after its first [n] sayings with `muted` [muted] (waiting for it): a chat is said once at
+	// once and again with its picture, so the sayings are looked through, not counted.
+	saidAt := func(id string, n int, muted bool) map[string]any {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			if got := said(id); len(got) >= n {
-				return got[n-1]
+			got := said(id)
+			for _, e := range got[min(n, len(got)):] {
+				if e["muted"] == muted {
+					return e
+				}
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		t.Fatalf("chat %s said fewer than %d times: %v", id, n, said(id))
+		t.Fatalf("chat %s not said with muted %v after %d: %v", id, muted, n, said(id))
 		return nil
 	}
 
@@ -76,7 +80,7 @@ func TestServerMutes(t *testing.T) {
 	n := len(said(general))
 	a.onEvent(&discordgo.UserGuildSettingsUpdate{UserGuildSettings: &discordgo.UserGuildSettings{GuildID: serverID,
 		ChannelOverrides: []*discordgo.UserGuildSettingsChannelOverride{{ChannelID: chanID, Muted: true}}}})
-	if e := saidAt(general, n+1); e["muted"] != true || e["muted_until"] != float64(0) {
+	if e := saidAt(general, n, true); e["muted"] != true || e["muted_until"] != float64(0) {
 		t.Fatalf("general said: %v", e)
 	}
 	h.waitFor("muted", func(e map[string]any) bool { return e["team"] == serverID })
@@ -89,7 +93,7 @@ func TestServerMutes(t *testing.T) {
 	end := time.Now().Add(300 * time.Millisecond).Truncate(time.Millisecond)
 	n = len(said(general))
 	a.onEvent(&discordgo.UserGuildSettingsUpdate{UserGuildSettings: &discordgo.UserGuildSettings{GuildID: serverID, Muted: true, MuteConfig: &discordgo.MuteConfig{EndTime: &end}}})
-	if e := saidAt(general, n+1); e["muted"] != true || e["muted_until"] != float64(end.UnixMilli()) {
+	if e := saidAt(general, n, true); e["muted"] != true || e["muted_until"] != float64(end.UnixMilli()) {
 		t.Fatalf("general in a server muted for a while: %v", e)
 	}
 	if w := server(); !w.Muted || w.MutedUntil != end.UnixMilli() {
@@ -98,7 +102,7 @@ func TestServerMutes(t *testing.T) {
 	if c := byName(); !c["mods"].Muted || c["mods"].MutedUntil != end.UnixMilli() {
 		t.Fatalf("a muted server's channels: %+v", c)
 	}
-	if e := saidAt(general, n+2); e["muted"] != false {
+	if e := saidAt(general, n, false); e["muted"] != false {
 		t.Fatalf("after the mute ran out: %v", e)
 	}
 	if !time.Now().After(end) {
@@ -121,7 +125,7 @@ func TestServerMutes(t *testing.T) {
 	n = len(said(dmID))
 	a.onEvent(&discordgo.UserGuildSettingsUpdate{UserGuildSettings: &discordgo.UserGuildSettings{
 		ChannelOverrides: []*discordgo.UserGuildSettingsChannelOverride{{ChannelID: dmID, Muted: true}}}})
-	if e := saidAt(dmID, n+1); e["muted"] != true {
+	if e := saidAt(dmID, n, true); e["muted"] != true {
 		t.Fatalf("muted DM: %v", e)
 	}
 }

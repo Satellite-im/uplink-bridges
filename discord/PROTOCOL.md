@@ -47,6 +47,11 @@ both out alike. One token is every server: there is no signing in to one.
   (USER_GUILD_SETTINGS_UPDATE) or as a mute for a while ran out. The chats of it the app knows are said again first;
   ask `workspaces` and the server's `channels` again.
 - `unlink` with `team` is refused: a server is left in Discord itself.
+- `servers_off` with `teams` (server ids) → null: the servers the person left out of Uplink, in place of those said
+  before (none: every server in). Nothing of them is passed on from then (no `chat`, `message` or other event, not
+  even a message for the person) and they are not subscribed to; `workspaces` still lists them, so they can be
+  brought back in, and one brought back is subscribed to again. Said again after each `connected`: a new session
+  starts with every server in.
 - `workspaces` (event): the servers changed (one joined, left or renamed, or icons fetched): ask `workspaces` again.
 - `edit` with `to`, `target` and `text`: the person's own message's words, 2000 characters at most, not none.
 - Threads: `channels` lists a server's open threads (not archived or locked) the person may see, each right after its

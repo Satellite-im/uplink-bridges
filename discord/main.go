@@ -98,6 +98,8 @@ type request struct {
 	Cursor  string `json:"cursor"`
 	Query   string `json:"query"`
 	Private bool   `json:"private"`
+	// The servers the person left out of Uplink (servers_off).
+	Teams []string `json:"teams"`
 }
 
 // whoArg is a request's `who`: one person's id (who, profile, open) or several (presence).
@@ -134,7 +136,9 @@ type account struct {
 	mutes      mutes
 	subLock    sync.Mutex
 	subscribed map[string]bool
-	subGen     atomic.Int64
+	// The servers the person left out of Uplink: not subscribed to, nothing of them passed on (servers.go, leaveOut).
+	off    map[string]bool
+	subGen atomic.Int64
 
 	// Who is present, as Discord last said; the member searches waiting for their answer, by nonce (people.go).
 	presence  presences
@@ -556,6 +560,9 @@ func (a *account) do(ctx context.Context, r request) (any, error) {
 		return a.workspaces(), nil
 	case "channels":
 		return a.channels(r.Team)
+	case "servers_off":
+		a.leaveOut(r.Teams)
+		return nil, nil
 	case "edit":
 		return a.edit(ctx, r)
 	case "channel_members":
@@ -1225,7 +1232,7 @@ func (a *account) onEvent(raw any) {
 		}
 	case *discordgo.ChannelUpdate:
 		// A server channel the app knows is said again: its name, topic or who may write in it may have changed.
-		if private(ev.Channel) || (ev.Channel != nil && seen.knowsChat(chatID(ev.Channel.GuildID, ev.Channel.ID))) {
+		if private(ev.Channel) || (ev.Channel != nil && !a.leftOut(ev.Channel.GuildID) && seen.knowsChat(chatID(ev.Channel.GuildID, ev.Channel.ID))) {
 			a.sayChat(ev.Channel)
 		}
 	case *discordgo.ChannelRecipientAdd:
@@ -1271,6 +1278,9 @@ func (a *account) resayChat(channel string) {
 // passed is whether the app hears of what happens in a chat: every direct message and group, a server channel once it
 // has been told of it, and any text channel the person can see in their servers (servers.go).
 func (a *account) passed(c chatRef) bool {
+	if a.leftOut(c.Guild) {
+		return false
+	}
 	return c.Guild == "" || seen.knowsChat(c.id()) || a.heardInServer(c)
 }
 
@@ -1281,7 +1291,7 @@ func (a *account) onMessage(m *discordgo.Message) {
 	if !snowflake(c.Channel) || m.ID == "" {
 		return
 	}
-	if !a.passed(c) && !mentionsMe(a.me, m) {
+	if a.leftOut(c.Guild) || (!a.passed(c) && !mentionsMe(a.me, m)) {
 		// A channel the person can't see (or of a server not yet described): passed on once a message is for them.
 		return
 	}
