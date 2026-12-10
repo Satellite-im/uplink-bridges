@@ -354,6 +354,7 @@ func drop(a *account) bool {
 	connected = false
 	mu.Unlock()
 	close(a.stop)
+	a.mutes.disarm()
 	// In the background: the gateway's own goroutine may be the caller.
 	spawn(a.cli.Close)
 	seen.reset()
@@ -654,6 +655,17 @@ func (m *memory) toldChat(id string) bool {
 	had := m.chats[id]
 	m.chats[id] = true
 	return had
+}
+
+// knownChats are the chats the app has been told of.
+func (m *memory) knownChats() []string {
+	m.Lock()
+	defer m.Unlock()
+	out := make([]string, 0, len(m.chats))
+	for id := range m.chats {
+		out = append(out, id)
+	}
+	return out
 }
 
 // knowsChat is whether the app has been told of a chat.
@@ -1179,6 +1191,7 @@ func (a *account) onEvent(raw any) {
 				a.mutes.take(s)
 			}
 		}
+		a.armMutes()
 		setConnected(a, true)
 		spawn(a.keep)
 		spawn(func() { a.sayChats(bg(), chatsSaid) })
@@ -1189,7 +1202,11 @@ func (a *account) onEvent(raw any) {
 		// A server joined, changed (its name or icon) or left.
 		event("workspaces", nil)
 	case *discordgo.UserGuildSettingsUpdate:
-		a.mutes.take(ev.UserGuildSettings)
+		// Muted or unmuted in Discord while Uplink runs: the app is told at once.
+		if s := ev.UserGuildSettings; s != nil {
+			a.mutes.take(s)
+			spawn(func() { a.mutesChanged(s.GuildID, false) })
+		}
 	case *discordgo.PresenceUpdate:
 		a.onPresence(ev)
 	case *discordgo.TypingStart:
