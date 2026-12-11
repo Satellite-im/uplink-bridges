@@ -386,7 +386,7 @@ func ended(a *account, err error) {
 		return
 	}
 	log.Warn().Err(err).Msg("X ended the session")
-	forgetFiles()
+	forgetAccount(a)
 	event("unlinked", map[string]any{"error": endedWords(err)})
 }
 
@@ -395,6 +395,18 @@ func forgetFiles() {
 	_ = os.Remove(sessionPath())
 	_ = os.Remove(sessionPath() + ".new")
 	_ = os.RemoveAll(avatarDir())
+	// The log names chats and people by id: it is emptied too (the helper keeps writing to the same file).
+	_ = os.Truncate(filepath.Join(dir, "twitter.log"), 0)
+}
+
+// forgetAccount is forgetFiles once [a] has finished any save it was in the middle of: without the wait, a save that
+// had already seen [a] as the account in use wrote session.json again after it was removed.
+func forgetAccount(a *account) {
+	if a != nil {
+		a.saveLock.Lock()
+		defer a.saveLock.Unlock()
+	}
+	forgetFiles()
 }
 
 // getMaxSeq is how far this run has got: the newest sequence id noted.
@@ -515,10 +527,11 @@ func signIn(ctx context.Context, cookies map[string]string, passcode string) (an
 func unlink() {
 	signLock.Lock()
 	defer signLock.Unlock()
-	if a := current(); a != nil {
+	a := current()
+	if a != nil {
 		drop(a)
 	}
-	forgetFiles()
+	forgetAccount(a)
 }
 
 // --- requests -------------------------------------------------------------------------------------------------------
@@ -1475,6 +1488,16 @@ func xHost(host string) bool {
 	return false
 }
 
+// cookieHost is whether a file at [host] is fetched with the account's cookies: X's own file store alone. A file's
+// address comes from the message, which its sender wrote, so the cookies go to no other address of X's.
+func cookieHost(host string) bool { return host == "ton.x.com" || host == "ton.twitter.com" }
+
+// fileHost is whether [host] is one X serves a message's file from: its file store, or its public picture and video
+// servers.
+func fileHost(host string) bool {
+	return cookieHost(host) || host == "twimg.com" || strings.HasSuffix(host, ".twimg.com")
+}
+
 // parsePointer reads a `download`'s pointer: the object a message gave, or that object as a string.
 func parsePointer(raw json.RawMessage) (pointer, error) {
 	var p pointer
@@ -1488,14 +1511,14 @@ func parsePointer(raw json.RawMessage) (pointer, error) {
 	}
 	switch {
 	case p.Conv != "" && p.Hash != "":
-		if strings.ContainsAny(p.Conv+p.Hash, "/?#\\") {
+		if strings.ContainsAny(p.Conv+p.Hash, "/?#\\%") || strings.Contains(p.Conv+p.Hash, "..") {
 			return p, bad
 		}
 		p.Conv = normalizeChat(p.Conv)
 		return p, nil
 	case p.URL != "":
 		u, err := url.Parse(p.URL)
-		if err != nil || u.Scheme != "https" || !xHost(u.Hostname()) {
+		if err != nil || u.Scheme != "https" || !fileHost(u.Hostname()) {
 			return p, bad
 		}
 		return p, nil
@@ -1550,7 +1573,7 @@ func (a *account) fetch(ctx context.Context, u string, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if host := req.URL.Hostname(); host == "pbs.twimg.com" || host == "video.twimg.com" || host == "abs.twimg.com" {
+	if host := req.URL.Hostname(); !cookieHost(host) {
 		req.Header.Set("User-Agent", a.cli.GetUserAgent())
 		req.Header.Set("Accept", "*/*")
 	} else {

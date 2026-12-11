@@ -431,6 +431,8 @@ func forgetFiles() {
 	_ = os.Remove(sessionPath())
 	_ = os.Remove(sessionPath() + ".tmp")
 	_ = os.RemoveAll(avatarDir())
+	// The log names chats and people by id: it is emptied too (the helper keeps writing to the same file).
+	_ = os.Truncate(filepath.Join(dir, "instagram.log"), 0)
 }
 
 // unlink is the person signing out here. The browser's own session is left alone: signing that out would sign the

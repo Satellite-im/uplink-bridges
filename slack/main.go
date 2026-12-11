@@ -581,6 +581,8 @@ func forgetFiles() {
 		_ = os.Remove(p + ".new")
 	}
 	_ = os.RemoveAll(avatarDir())
+	// The log names chats and people by id: it is emptied too (the helper keeps writing to the same file).
+	_ = os.Truncate(filepath.Join(dir, "slack.log"), 0)
 }
 
 // identity is who the account is and in which workspace, as sign_in's answer and the `linked` event give it.

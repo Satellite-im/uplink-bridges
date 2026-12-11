@@ -264,6 +264,7 @@ func unpaired(why string) {
 	cli, auth = nil, nil
 	convs = map[string]*gmproto.Conversation{}
 	_ = os.Remove(sessionPath())
+	_ = os.Remove(sessionPath() + ".tmp")
 	mu.Unlock()
 	say(map[string]any{"ev": "unpaired", "why": why})
 }
@@ -311,11 +312,11 @@ func do(r request) (any, error) {
 	case "pair_google":
 		return nil, pairGoogle(r.Cookies)
 	case "unpair":
-		c, err := client()
-		if err != nil {
-			return nil, err
+		// Google is told where it can be; what is kept here is forgotten either way (a session not yet connected, or one
+		// Google no longer answers for, used to stay on disk with its cookies).
+		if c, err := client(); err == nil {
+			_ = c.Unpair(ctx)
 		}
-		_ = c.Unpair(ctx)
 		unpaired("Unpaired on this computer")
 		return nil, nil
 	case "conversations":

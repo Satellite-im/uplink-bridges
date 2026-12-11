@@ -571,6 +571,10 @@ func wipe() error {
 		_ = os.Remove(keysPath() + suffix)
 	}
 	_ = os.RemoveAll(avatarDir())
+	// A session half written holds the cookies too; the log names chats and people by id, and is emptied (the helper
+	// keeps writing to the same file).
+	_ = os.Remove(sessionPath(dir) + ".part")
+	_ = os.Truncate(filepath.Join(dir, "messenger.log"), 0)
 	return dropSession(dir)
 }
 

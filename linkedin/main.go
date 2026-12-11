@@ -327,6 +327,18 @@ func forgetFiles() {
 	_ = os.Remove(sessionPath())
 	_ = os.Remove(sessionPath() + ".new")
 	_ = os.RemoveAll(avatarDir())
+	// The log names chats and people by id: it is emptied too (the helper keeps writing to the same file).
+	_ = os.Truncate(filepath.Join(dir, "linkedin.log"), 0)
+}
+
+// forgetAccount is forgetFiles once [a] has finished any save it was in the middle of: without the wait, a save that
+// had already seen [a] as the account in use wrote session.json again after it was removed.
+func forgetAccount(a *account) {
+	if a != nil {
+		a.saveLock.Lock()
+		defer a.saveLock.Unlock()
+	}
+	forgetFiles()
 }
 
 // keepCookies writes the session again when LinkedIn has changed a cookie, as it does now and then.
@@ -406,10 +418,11 @@ func signIn(ctx context.Context, cookies map[string]string) (any, error) {
 func unlink() {
 	signLock.Lock()
 	defer signLock.Unlock()
-	if a := current(); a != nil {
+	a := current()
+	if a != nil {
 		drop(a)
 	}
-	forgetFiles()
+	forgetAccount(a)
 }
 
 // --- requests -------------------------------------------------------------------------------------------------------

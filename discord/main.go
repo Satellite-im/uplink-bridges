@@ -380,6 +380,8 @@ func forgetFiles() {
 	_ = os.Remove(sessionPath())
 	_ = os.Remove(sessionPath() + ".new")
 	_ = os.RemoveAll(avatarDir())
+	// The log names chats and people by id: it is emptied too (the helper keeps writing to the same file).
+	_ = os.Truncate(filepath.Join(dir, "discord.log"), 0)
 }
 
 // keep writes the session again, with the app's heartbeat session as it now is.

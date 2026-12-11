@@ -418,6 +418,8 @@ func forget() error {
 		_ = os.Remove(dbPath() + suffix)
 	}
 	_ = os.RemoveAll(avatarDir())
+	// The log names chats and people by id: it is emptied too (the helper keeps writing to the same file).
+	_ = os.Truncate(filepath.Join(dir, "signal.log"), 0)
 	return openStore()
 }
 
