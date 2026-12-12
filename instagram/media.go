@@ -289,6 +289,7 @@ var (
 func later(c *instameow.Client, address string, then func(file string)) {
 	avatarOnce.Do(func() {
 		go func() {
+			defer guard("background")
 			for job := range avatarJobs {
 				// A session since ended has no use for the picture, and its folder is gone.
 				if !isCurrent(job.c) {

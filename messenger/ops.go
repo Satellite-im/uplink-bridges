@@ -509,6 +509,7 @@ func avatarFile(owner, address string) string {
 	avatarLock.Unlock()
 	if !busy {
 		go func() {
+			defer guard("background")
 			avatarSlots <- struct{}{}
 			ok := fetchAvatar(bg(), address, p)
 			<-avatarSlots

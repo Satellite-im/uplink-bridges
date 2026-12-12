@@ -28,3 +28,23 @@ func TestAuditMentionsAreIds(t *testing.T) {
 		t.Fatalf("mentions = %q", got)
 	}
 }
+
+// A session.json from before there were several workspaces does not outlive the sessions.json that took its place.
+func TestOldSessionIsRemoved(t *testing.T) {
+	was := dir
+	dir = t.TempDir()
+	defer func() { dir = was }()
+	s := session{Team: "T1", Me: "U1", Token: "xoxc-1", Cookies: map[string]string{cookieD: "d"}}
+	if err := saveSessions(sessionsPath(), []session{s}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSession(oldSessionPath(), s); err != nil {
+		t.Fatal(err)
+	}
+	if got := keptSessions(); len(got) != 1 {
+		t.Fatalf("kept %d sessions", len(got))
+	}
+	if _, err := os.Stat(oldSessionPath()); !os.IsNotExist(err) {
+		t.Fatal("the old session is still there")
+	}
+}
